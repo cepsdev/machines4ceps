@@ -1,0 +1,9 @@
+#!/bin/bash
+set -e
+here=$(dirname "$0")
+
+# Issue #3: splitting a machine across blocks should not change its rendering.
+single=$(ceps "$here/single_sm.ceps" --pe --format ansi --quiet)
+split=$(ceps "$here/split_sm.ceps" --pe --format ansi --quiet)
+[[ "$single" == *"EVCC_Application_Layer.Worker"* && "$single" == *"Other.Worker"* ]]
+diff -u <(printf '%s\n' "$single") <(printf '%s\n' "$split")
