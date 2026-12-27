@@ -590,7 +590,7 @@ void ceps::docgen::fmt_out_handle_inner_struct(std::ostream& os,
 		if (nm == "sm"){
 				context lookuptbls;
 				Statemachine sm{ nullptr,
-				                 &strct,
+				                 sm_definition{&strct},
 				                 lookuptbls,
 								 {},
 								 doc_writer->top().symtab };
@@ -703,7 +703,7 @@ void ceps::docgen::fmt_out_handle_outer_struct(	std::ostream& os,
 		    if (name(ceps::ast::as_struct_ref(n)) == "sm"){
 				context lookuptbls;
 				Statemachine sm{ nullptr,
-				                 as_struct_ptr(n),
+				                 sm_definition{as_struct_ptr(n)},
 				                 lookuptbls,
 								 {},
 								 doc_writer->top().symtab };
@@ -803,13 +803,22 @@ void ceps::docgen::fmt_out(	std::ostream& os,
 		lookuptbls.composite_ids_with_coverage_info = std::move(composite_ids);
 	}
 	
+	// Collect siblings before printing, without moving intervening document nodes.
+	sm_scope scope;
+	shallow_traverse(ns, [&](Nodebase_ptr n) -> bool{
+		if (n != lookuptbls.coverage_summary && is<Ast_node_kind::structdef>(n) && name(as_struct_ref(n)) == "sm")
+			scope.add(as_struct_ptr(n), lookuptbls.merge_sm_definitions);
+		return true;
+	});
+	auto next_machine = scope.machines.begin();
 	shallow_traverse(ns, [&](Nodebase_ptr n) -> bool{
 		if (is<Ast_node_kind::structdef>(n)){
 			if (lookuptbls.coverage_summary == n) return true;
 			auto&  current_struct{as_struct_ref(n)};
 			if (name(current_struct) == "sm"){
+				if (next_machine == scope.machines.end() || next_machine->blocks.front() != n) return true;
 				Statemachine sm{ nullptr,
-				                 as_struct_ptr(n),
+				                 *next_machine++,
 				                 lookuptbls,
 								 output_format_flags,
 								 symtab};

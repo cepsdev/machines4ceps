@@ -260,6 +260,7 @@ namespace ceps{
         struct context{
             symbol_info global_symbols;
             sm_info state_machines;
+            bool merge_sm_definitions = false;
             ceps::ast::Struct* coverage_summary = nullptr;
             ceps::ast::Struct* covered_states = nullptr;
             ceps::ast::Struct* covered_states_visit_count = nullptr;
@@ -295,10 +296,24 @@ namespace ceps{
 
 
 
+        // Each scope keeps its own groups, in the order of the first definition.
+        // The blocks belong to the input AST.
+        struct sm_definition {
+            std::string name;
+            std::vector<Struct*> blocks;
+            explicit sm_definition(Struct* block, bool evaluated = false);
+        };
+
+        class sm_scope {
+            std::unordered_map<std::string, size_t> by_name;
+        public:
+            std::vector<sm_definition> machines;
+            void add(Struct* block, bool merge);
+        };
+
 		class Statemachine : public MarginPrinter{
 			private:
             std::vector<std::string> states;
-            std::set<std::string> actions;
             std::vector<std::string> actions_vec;
             std::map<std::string,Struct_ptr> action2body;
             //std::vector<std::shared_ptr<Statemachine>> sub_machines;
@@ -311,9 +326,8 @@ namespace ceps{
                 std::vector<Nodebase_ptr> guards;
             };
             std::vector<transition> transitions;
-            void build();
-            Struct* strct; // The first state machine defining struct (sm-struct), there can be more
-            std::string name; // name of the state machine, this is the very first identifier in the sm-struct
+            void build(std::vector<Struct*> const& blocks);
+            std::string name;
             std::vector<int> active_pointers_to_composite_ids_with_coverage_info;// p1|p2|...|p_n where p_i is an index into lookuptbls.composite_ids_with_coverage_info
             Statemachine* parent = nullptr;
             struct {
@@ -329,13 +343,12 @@ namespace ceps{
             std::vector<std::string> output_format_flags;
             ceps::parser_env::Symboltable* symtab;
 			Statemachine(   Statemachine* parent,
-                            Struct*  strct, 
+                            sm_definition const& definition,
                             context& ctxt,
                             std::vector<std::string> output_format_flags,
                             ceps::parser_env::Symboltable* symtab = nullptr
-                        ):strct{strct}, parent{parent},ctxt{ctxt},output_format_flags{output_format_flags},symtab{symtab}{ 
-				
-                build();
+                        ):name{definition.name}, parent{parent},ctxt{ctxt},output_format_flags{output_format_flags},symtab{symtab}{
+                build(definition.blocks);
 			}
 			void print( std::ostream& os, 
                         Doc_writer* doc_writer, 

@@ -1,0 +1,18 @@
+sm{
+ EVCC_Application_Layer;
+ states{Initial;A;B;Final;};
+ t{Initial;A;};
+ t{A;B;};
+ sm{
+  Worker;
+  states{Initial;Idle;Done;};
+  Actions{record_step{print("done");};};
+  t{Initial;Idle;};
+  t{Idle;Done;record_step;};
+ };
+};
+
+sm{
+ Other;
+ sm{Worker; states{Initial;Waiting;}; t{Initial;Waiting;};};
+};

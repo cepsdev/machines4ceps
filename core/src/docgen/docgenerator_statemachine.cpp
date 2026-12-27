@@ -16,6 +16,7 @@ Licensed under the Apache License, Version 2.0 (the "License");
 
 #include "core/include/docgen/docgenerator.hpp"
 #include <memory>
+#include <utility>
 using namespace ceps::ast;
 using ceps::docgen::fmt_out_ctx;
 
@@ -534,16 +535,49 @@ void ceps::docgen::Statemachine::print(	std::ostream& os,
 	doc_writer->top().indent = indent_old;
 }
 
-void ceps::docgen::Statemachine::build(){
-	auto traverse_pred = [](Nodebase_ptr n) ->bool { return is<Ast_node_kind::stmts>(n) || is<Ast_node_kind::stmt>(n) || is<Ast_node_kind::expr>(n); };
+static bool traverse_pred(Nodebase_ptr n){
+	return is<Ast_node_kind::stmts>(n) || is<Ast_node_kind::stmt>(n) || is<Ast_node_kind::expr>(n);
+}
 
-	auto process_name = [&](Nodebase_ptr n)->bool {
-	 	if (is<Ast_node_kind::identifier>(n)){
-			name = ceps::ast::name(as_id_ref(n));
-			return false;
+ceps::docgen::sm_definition::sm_definition(Struct* block, bool evaluated):blocks{block}{
+	if (evaluated){
+		// Match extract_sm_name_and_id: an explicit id takes precedence over
+		// the leading identifier or symbol. Later identifiers can be modifiers.
+		for (auto n : block->children()){
+			if (!n || !is<Ast_node_kind::structdef>(n) || ceps::ast::name(as_struct_ref(n)) != "id") continue;
+			auto const& id = as_struct_ref(n).children();
+			if (id.empty()) continue;
+			if (id.front() && is<Ast_node_kind::identifier>(id.front()))
+				name = ceps::ast::name(as_id_ref(id.front()));
+			return;
 		}
-		return true;
-	};
+		if (block->children().empty() || !block->children().front()) return;
+		auto first = block->children().front();
+		if (is<Ast_node_kind::identifier>(first)) name = ceps::ast::name(as_id_ref(first));
+		else if (is<Ast_node_kind::symbol>(first)) name = ceps::ast::name(as_symbol_ref(first));
+		return;
+	}
+
+	shallow_traverse_ex(block->children(), [&](Nodebase_ptr n){
+		if (!is<Ast_node_kind::identifier>(n)) return true;
+		name = ceps::ast::name(as_id_ref(n));
+		return false;
+	}, traverse_pred);
+}
+
+void ceps::docgen::sm_scope::add(Struct* block, bool merge){
+	sm_definition definition{block, merge};
+	if (merge && !definition.name.empty()){
+		auto [it, inserted] = by_name.try_emplace(definition.name, machines.size());
+		if (!inserted){
+			machines[it->second].blocks.push_back(block);
+			return;
+		}
+	}
+	machines.push_back(std::move(definition));
+}
+
+void ceps::docgen::Statemachine::build(std::vector<Struct*> const& blocks){
 
 	auto process_transitions = [&](Nodebase_ptr n)->bool {
 	 	if (is<Ast_node_kind::structdef>(n) && ceps::ast::name(as_struct_ref(n)) == "t"){
@@ -562,7 +596,7 @@ void ceps::docgen::Statemachine::build(){
 					  if (r){
 						  if( "Event" == r.value()) t.ev = e;
 						  if( "Guard" == r.value()) t.guards.push_back(e);
-					  } else if (actions.find(ceps::ast::name(as_id_ref(e))) != actions.end()){
+					  } else if (action2body.count(ceps::ast::name(as_id_ref(e)))){
 						  t.actions.push_back(e);
 					  }
 				 } else if(is<Ast_node_kind::symbol>(e)){
@@ -576,6 +610,13 @@ void ceps::docgen::Statemachine::build(){
 		return true;
 	};
 
+	auto register_action = [&](Struct* action){
+		auto const& id = ceps::ast::name(*action);
+		// As in State_machine::insert_action, a later body replaces the first in place.
+		if (action2body.insert_or_assign(id, action).second || blocks.size() == 1)
+			actions_vec.push_back(id);
+	};
+
 	auto process_actions = [&](Nodebase_ptr n)->bool {
 	 	if (is<Ast_node_kind::structdef>(n)){
 			 auto& s{as_struct_ref(n)};
@@ -584,18 +625,12 @@ void ceps::docgen::Statemachine::build(){
 			 if (sname == "Actions")
 			 	shallow_traverse_ex(s.children(),
 	                    			[&](Nodebase_ptr n)->bool{
-										if (is<Ast_node_kind::structdef>(n)) {
-											actions_vec.push_back(ceps::ast::name(as_struct_ref(n)));
-											actions.insert(ceps::ast::name(as_struct_ref(n)));
-											action2body[ceps::ast::name(as_struct_ref(n))] = as_struct_ptr(n);
-										}
+										if (is<Ast_node_kind::structdef>(n)) register_action(as_struct_ptr(n));
 										return true;
 									}, 
 									traverse_pred);
 			 else if (sname == "on_enter" || sname == "on_exit") {
-				 actions_vec.push_back(sname);
-				 actions.insert(sname);
-				 action2body[sname] = as_struct_ptr(n);
+				 register_action(as_struct_ptr(n));
 			 }							 
 			return true;
 		}
@@ -620,26 +655,13 @@ void ceps::docgen::Statemachine::build(){
 		return true;
 	};
 
+	sm_scope children;
 	auto process_submachines = [&](Nodebase_ptr n)->bool {
-	 	if (is<Ast_node_kind::structdef>(n)){
-			 auto& s{as_struct_ref(n)};
-			 auto sname = ceps::ast::name(s);
-			 if (sname == "sm")
-			  sub_machines.push_back(
-				  //std::make_shared<Statemachine>(Statemachine{this,as_struct_ptr(n),ctxt,output_format_flags,symtab})
-				  new Statemachine{this,as_struct_ptr(n),ctxt,output_format_flags,symtab}
-				);
-			return true;
-		}
+		if (is<Ast_node_kind::structdef>(n) && ceps::ast::name(as_struct_ref(n)) == "sm")
+			children.add(as_struct_ptr(n), ctxt.merge_sm_definitions);
 		return true;
 	};
 
-	//The action starts here
-
-	shallow_traverse_ex(strct->children(),
-	                    process_name, 
-						traverse_pred);
-	//Here we know the name of the state machine, i.e. member 'name' is valid
 	if (parent == nullptr && ctxt.coverage_summary != nullptr && ctxt.composite_ids_with_coverage_info.size() != 0){
 		//Compute the subset of indices relevant for this state machine (and its substates)
 		for(size_t i = 0; i < ctxt.composite_ids_with_coverage_info.size(); ++i){
@@ -676,17 +698,15 @@ void ceps::docgen::Statemachine::build(){
 
 	if (active_pointers_to_composite_ids_with_coverage_info.size()) coverage_statistics.hits_col_width = 4;
 
-	shallow_traverse_ex(strct->children(),
-	                    process_actions, 
-						traverse_pred);						
-	shallow_traverse_ex(strct->children(),
-	                    process_transitions, 
-						traverse_pred);
-	shallow_traverse_ex(strct->children(),
-	                    process_states, 
-						traverse_pred);
-	shallow_traverse_ex(strct->children(),
-	                    process_submachines, 
-						traverse_pred);				
+	// Resolve transition actions only after collecting them across all blocks.
+	for (auto block : blocks)
+		shallow_traverse_ex(block->children(), process_actions, traverse_pred);
+	for (auto block : blocks){
+		shallow_traverse_ex(block->children(), process_transitions, traverse_pred);
+		shallow_traverse_ex(block->children(), process_states, traverse_pred);
+		shallow_traverse_ex(block->children(), process_submachines, traverse_pred);
+	}
+	for (auto const& child : children.machines)
+		sub_machines.push_back(new Statemachine{this, child, ctxt, output_format_flags, symtab});
 }
 
